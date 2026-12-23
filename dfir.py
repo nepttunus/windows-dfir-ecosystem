@@ -13,6 +13,7 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote
+import case_report
 
 MAX_MEMBER = 8 * 1024 * 1024
 MAX_TOTAL = 64 * 1024 * 1024
@@ -122,24 +123,6 @@ def page(title, body):
             '<title>' + esc(title) + '</title><style>' + STYLE + '</style></head><body><main>'
             + body + '</main></body></html>')
 
-def report(meta, tables, warnings):
-    body = '<p><a href="../index.html">All cases</a></p><h1>' + esc(meta["label"]) + '</h1>'
-    body += '<section><h2>Case overview</h2><p>Imported UTC: ' + esc(meta["imported_utc"]) + '</p>'
-    body += '<p>SHA-256: <code>' + esc(meta["sha256"]) + '</code></p><p>Transfer hash: ' + esc(meta["transfer_check"]) + '</p>'
-    body += f'<p>{len(tables)} result tables · {sum(t["count"] for t in tables)} parsed rows</p>'
-    body += '<p class="muted">Counts describe records, not incidents. No automated verdict is produced. Review in Velociraptor and validate context before drawing conclusions.</p></section>'
-    if warnings:
-        body += '<section class="warning"><h2>Coverage warnings</h2><ul>' + ''.join('<li>'+esc(w)+'</li>' for w in warnings) + '</ul></section>'
-    body += '<h2>Artifact results</h2>'
-    for t in tables:
-        body += '<section><details><summary>' + esc(t["source"]) + ' — ' + str(t["count"]) + ('+ rows' if t["limited"] else ' rows') + '</summary>'
-        body += '<p class="muted">Preview: up to 50 rows, 20 fields and 500 characters per cell. Original archive remains unchanged.</p><div class="scroll"><table><thead><tr>'
-        body += ''.join('<th>'+esc(k)+'</th>' for k in t["columns"]) + '</tr></thead><tbody>'
-        for row in t["preview"]:
-            body += '<tr>' + ''.join('<td>'+esc(row.get(k,""))+'</td>' for k in t["columns"]) + '</tr>'
-        body += '</tbody></table></div></details></section>'
-    return page(meta["label"], body)
-
 def atomic_text(path, text):
     temp = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
     temp.write_text(text, encoding="utf-8")
@@ -148,6 +131,8 @@ def atomic_text(path, text):
 def index(root):
     public = root / "reports"
     public.mkdir(parents=True, exist_ok=True)
+    atomic_text(public / "assessment.html", case_report.assessment_editor())
+    atomic_text(public / "assessment.js", case_report.EDITOR_JS)
     links = []
     for path in sorted((root / "evidence").glob("*/manifest.json")):
         try:
@@ -157,7 +142,41 @@ def index(root):
                 links.append('<tr><td><a href="'+esc(ident)+'/index.html">'+esc(meta["label"])+'</a></td><td>'+esc(meta["imported_utc"])+'</td><td>'+esc(meta["transfer_check"])+'</td></tr>')
         except (ValueError, OSError, KeyError):
             continue
-    atomic_text(public / "index.html", page("DFIR reports", '<h1>DFIR case reports</h1><p class="muted">Local analyst workspace · results from Velociraptor</p><section><table><thead><tr><th>Case</th><th>Imported UTC</th><th>Transfer check</th></tr></thead><tbody>'+''.join(links)+'</tbody></table></section>'))
+    atomic_text(public / "index.html", page("DFIR reports", '<h1>DFIR — Casos</h1><p><a href="assessment.html">Preencher parecer do analista</a></p><p class="muted">Área local · resultados Velociraptor</p><section><table><thead><tr><th>Case</th><th>Imported UTC</th><th>Transfer check</th></tr></thead><tbody>'+''.join(links)+'</tbody></table></section>'))
+
+def validate_id(ident):
+    if len(ident) != 32 or any(c not in "0123456789abcdef" for c in ident):
+        raise ValueError("Invalid case ID")
+
+def generate_report(root, ident, assessment_path=None):
+    validate_id(ident)
+    private = root / "evidence" / ident
+    public = root / "reports" / ident
+    meta = json.loads((private / "manifest.json").read_text(encoding="utf-8"))
+    archive = private / "collection.zip"
+    if digest(archive) != meta["sha256"]:
+        raise ValueError("Stored archive hash mismatch; report not generated")
+    stored = private / "assessment.json"
+    assessment = case_report.load_assessment(assessment_path or stored) if (assessment_path or stored.exists()) else case_report.template()
+    revision_path = private / "report_revision.json"
+    revision = json.loads(revision_path.read_text(encoding="utf-8"))["revision"] + 1 if revision_path.exists() else 1
+    issued = datetime.now(timezone.utc).isoformat()
+    tables, warnings = summarize(archive)
+    if digest(archive) != meta["sha256"]:
+        raise ValueError("Archive changed during analysis")
+    blocks = case_report.content(meta, tables, warnings, assessment, revision=revision, issued_at=issued)
+    public.mkdir(parents=True, exist_ok=True)
+    temporary_pdf = public / (uuid.uuid4().hex + ".tmp")
+    try:
+        case_report.render_pdf(temporary_pdf, meta, blocks, assessment)
+        rendered = case_report.render_html(meta, blocks, assessment)
+        os.replace(temporary_pdf, public / "report.pdf")
+        atomic_text(public / "index.html", rendered)
+        atomic_text(stored, json.dumps(assessment, indent=2, ensure_ascii=False))
+        atomic_text(revision_path, json.dumps({"revision": revision, "issued_utc": issued, "status": assessment["status"], "pdf_sha256": digest(public / "report.pdf"), "html_sha256": digest(public / "index.html")}, indent=2))
+    finally:
+        temporary_pdf.unlink(missing_ok=True)
+    return public / "report.pdf"
 
 def import_case(root, source, label, expected=None):
     if not source.is_file():
@@ -175,12 +194,8 @@ def import_case(root, source, label, expected=None):
         meta = {"id": ident, "label": label, "sha256": sha,
                 "imported_utc": datetime.now(timezone.utc).isoformat(),
                 "transfer_check": "Matched supplied digest" if expected else "Not independently verified"}
-        tables, warnings = summarize(copied)
-        if digest(copied) != sha:
-            raise ValueError("Archive changed during analysis")
         atomic_text(private / "manifest.json", json.dumps(meta, indent=2))
-        public.mkdir(parents=True)
-        atomic_text(public / "index.html", report(meta, tables, warnings))
+        generate_report(root, ident)
         index(root)
         return ident
     except Exception:
@@ -189,8 +204,7 @@ def import_case(root, source, label, expected=None):
         raise
 
 def verify(root, ident):
-    if len(ident) != 32 or any(c not in "0123456789abcdef" for c in ident):
-        raise ValueError("Invalid case ID")
+    validate_id(ident)
     p = root / "evidence" / ident
     manifest = json.loads((p / "manifest.json").read_text(encoding="utf-8"))
     return digest(p / "collection.zip") == manifest["sha256"]
@@ -206,6 +220,10 @@ def main():
     ver = subs.add_parser("verify")
     ver.add_argument("case_id")
     subs.add_parser("index")
+    subs.add_parser("assessment-template")
+    rep = subs.add_parser("report")
+    rep.add_argument("case_id")
+    rep.add_argument("--assessment", type=Path)
     args = parser.parse_args()
     try:
         if args.action == "import":
@@ -214,6 +232,10 @@ def main():
             ok = verify(args.root, args.case_id)
             print("MATCH" if ok else "MISMATCH")
             return 0 if ok else 1
+        elif args.action == "assessment-template":
+            print(json.dumps(case_report.template(), indent=2, ensure_ascii=True))
+        elif args.action == "report":
+            print(generate_report(args.root, args.case_id, args.assessment))
         else:
             index(args.root)
     except (OSError, ValueError, zipfile.BadZipFile) as exc:
