@@ -29,7 +29,7 @@ def render_html(context: dict[str, Any], output_html: Path) -> None:
     template_dir = Path(__file__).parent / "templates"
     env = Environment(
         loader=FileSystemLoader(template_dir),
-        autoescape=select_autoescape(["html", "xml"]),
+        autoescape=select_autoescape(["html", "xml", "html.j2"]),
     )
     template = env.get_template("report.html.j2")
     output_html.write_text(template.render(**context), encoding="utf-8")
