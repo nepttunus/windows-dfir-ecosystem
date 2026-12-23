@@ -1,7 +1,0 @@
-[
-  {
-    "ThreatName": "HackTool:Win32/Mimikatz",
-    "Resources": "C:\\Temp\\mimi.exe",
-    "InitialDetectionTime": "2026-03-31T19:00:00Z"
-  }
-]

@@ -1,0 +1,23 @@
+services:
+  reporter:
+    build: .
+    profiles: [tools]
+    entrypoint: [python, /app/dfir.py, --root, /data]
+    volumes:
+      - ./data:/data
+      - ./inbox:/inbox:ro
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+  portal:
+    build: .
+    command: [python, -m, http.server, "8080", --bind, "0.0.0.0", --directory, /reports]
+    ports:
+      - "127.0.0.1:8088:8080"
+    volumes:
+      - ./data/reports:/reports:ro
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    restart: unless-stopped
