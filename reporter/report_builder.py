@@ -49,7 +49,7 @@ def render_screenshots_and_pdf(html_path: Path, screenshots_dir: Path, pdf_path:
 
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        page = browser.new_page(viewport={"width": 1600, "height": 1200})
+        page = browser.new_page(viewport={"width": 1600, "height": 1200}, offline=True, java_script_enabled=False)
         page.goto(html_path.resolve().as_uri(), wait_until="networkidle")
         page.screenshot(path=str(screenshots_dir / "full_report.png"), full_page=True)
 
@@ -77,13 +77,13 @@ def render_screenshots_and_pdf(html_path: Path, screenshots_dir: Path, pdf_path:
 
 
 def create_share_zip(case_path: Path, share_dir: Path, case_id: str) -> Path:
-    zip_path = case_path / f"{case_id}-share-package.zip"
+    zip_path = case_path / "share-package.zip"
     if zip_path.exists():
         zip_path.unlink()
 
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for file_path in share_dir.rglob("*"):
-            if file_path.is_file():
+            if file_path.is_file() and not file_path.is_symlink():
                 archive.write(file_path, arcname=file_path.relative_to(share_dir.parent))
     return zip_path
 
@@ -127,7 +127,7 @@ def main() -> None:
     args = parser.parse_args()
 
     case_path = Path(args.case_path).resolve()
-    if not case_path.exists():
+    if not case_path.is_dir():
         raise SystemExit(f"Case path does not exist: {case_path}")
 
     dirs = ensure_dirs(case_path)
